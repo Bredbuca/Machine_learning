@@ -1,0 +1,201 @@
+---
+title: "Fundamentos de Machine Learning"
+subtitle: Tarea 1
+output:
+  html_document:
+    df_print: paged
+---
+
+## Configuración
+
+```{r}
+library(tidyverse)
+library(gtrendsR)
+library(censusapi)
+```
+
+## Google Trends
+
+En este cuaderno, tu tarea es combinar y explorar datos web usando APIs y `dplyr`. Intenta utilizar el operador pipe (`%>%`) en tu código.
+
+Nuestra primera fuente de datos es la API de Google Trends. Esta vez estamos interesados en las tendencias de búsqueda de `crime` y `loans` en Illinois durante el año 2016.
+
+```{r}
+res <- gtrends(c("crime", "loans"), geo = "US-IL", time = "2016-01-01 2016-12-31", low_search_volume = TRUE)
+plot(res)
+```
+
+El resultado es una lista que incluye un `data.frame` con el interés de búsqueda por ciudad. Extrae este conjunto de datos como un `tibble` y muestra las primeras observaciones.
+
+```{r}
+city<-tibble(res[["interest_by_city"]])
+
+city[1:5, ]
+
+```
+
+Calcula la media, mediana y varianza de las búsquedas para las palabras clave `crime` y `loans`. Esto se puede hacer usando `dplyr` y el pipe.
+
+```{r}
+
+city %>%
+  filter(keyword %in% c("crime", "loans")) %>%   
+  group_by(keyword) %>%                          
+  summarise(
+    media   = mean(hits, na.rm = TRUE),
+    mediana = median(hits, na.rm = TRUE),
+    varianza = var(hits, na.rm = TRUE)
+  )
+
+    
+```
+
+Nota que puede haber varias filas por ciudad si hubo búsquedas para ambos términos en la misma ciudad. Puede ser más fácil si la información de búsquedas para ambos términos está en dos variables separadas, es decir, cada fila representa una ciudad única. Transforma el `tibble` y guarda el resultado en un nuevo objeto.
+
+```{r}
+city_wide <- city %>%
+  pivot_wider(
+    names_from = keyword,      # los valores de "keyword" pasan a ser nombres de columnas
+    values_from = hits,   # los valores de "busquedas" rellenan esas columnas
+    values_fill = 0            # opcional: si falta un valor, poner 0
+  )
+
+city_wide
+```
+
+¿Qué ciudades tienen la mayor frecuencia de búsqueda para `loans`? Muestra las primeras filas del nuevo `tibble` ordenado por `loans`.
+
+```{r}
+city_wide %>%
+  arrange(desc(loans)) %>%   
+  head()                     
+```
+
+¿Existe una relación entre la intensidad de búsqueda de las dos palabras clave? Crea un diagrama de dispersión (`scatterplot`) de `crime` y `loans` con `qplot()`.
+
+```{r}
+qplot(
+  x = crime, 
+  y = loans, 
+  data = city_wide,
+  geom = "point",
+  main = "Relación entre búsquedas: Crime vs Loans",
+  xlab = "Búsquedas de 'crime'",
+  ylab = "Búsquedas de 'loans'"
+)
+```
+
+## Google Trends + ACS
+
+Ahora vamos a añadir otro conjunto de datos. El paquete censusapi proporciona una interfaz en R para comunicarse con esta API. Sin embargo, antes de hacer consultas necesitas una clave de acceso. Este proceso (fácil) se puede completar aquí:
+
+https://api.census.gov/data/key_signup.html
+
+Una vez tengas la clave, guárdala en el objeto `cs_key`. Usaremos este objeto en todas las consultas siguientes.
+
+```{r}
+
+cs_key <- "9d04597618b756c19006be4f3f3ee5fae3bdb2a8"
+
+# Solicita información sociodemográfica
+acs_il <- getCensus(name = "acs/acs5",
+                    vintage = 2016, 
+                    vars = c("NAME", "B01001_001E", "B06002_001E", "B19013_001E", "B19301_001E"), 
+                    region = "place:*", 
+                    regionin = "state:17",
+                    key = cs_key)
+```
+
+A continuación, solicitamos información sociodemográfica básica (población, edad media, ingreso medio por hogar, ingreso per cápita) para ciudades y pueblos en el estado de Illinois.
+
+```{r}
+acs_il <- getCensus(name = "acs/acs5",
+                    vintage = 2016, 
+                    vars = c("NAME", "B01001_001E", "B06002_001E", "B19013_001E", "B19301_001E"), 
+                    region = "place:*", 
+                    regionin = "state:17",
+                    key = cs_key)
+head(acs_il)
+```
+
+Convierte los valores que representan datos faltantes a NA.
+
+```{r}
+acs_il[acs_il == -666666666] <- NA
+```
+
+Ahora puede ser útil renombrar las variables sociodemográficas (`B01001_001E`, etc.) y asignar nombres más descriptivos.
+
+```{r}
+acs_il <-
+  acs_il %>%
+  rename(pop = B01001_001E, age = B06002_001E, hh_income = B19013_001E, income = B19301_001E)
+```
+
+Muestra las primeras filas de la variable `NAME`.
+
+```{r}
+head(acs_il$NAME)
+```
+
+Parece que podríamos intentar usar la información de ubicación para unir este conjunto de datos con los datos de Google Trends. Sin embargo, primero hay que limpiar `NAME` para que tenga la misma estructura que `location` en los datos de interés de búsqueda por ciudad. Añade una nueva variable `location` al ACS que solo incluya el nombre de la ciudad.
+
+```{r}
+library(stringr)
+acs_il <- acs_il %>%
+  mutate(location = word(NAME, 1,2) %>% 
+                        str_remove(",$"))
+```
+
+Primero, verifica cuántas ciudades no aparecen en ambos conjuntos de datos, es decir, no pueden ser emparejadas.
+
+```{r}
+city$location[!city$location %in% acs_il$location]
+```
+
+Desafortunadamente, son muchas. Sin embargo, aún podemos intentar usar los datos. Crea un nuevo conjunto de datos uniendo Google Trends y ACS. Conserva solo las ciudades que aparecen en ambos conjuntos.
+
+```{r}
+df_inter <- inner_join(city, acs_il, by = "location")
+```
+
+Ahora podemos utilizar información de ambas fuentes. Por ejemplo, muestra la popularidad de búsqueda de `crime` y `loans` para las diez ciudades de Illinois con mayor población (en 2016).
+
+```{r}
+top10_il <- df_inter %>%
+  arrange(desc(pop)) %>%   
+  select(location, pop, keyword, hits) %>%  
+  slice_head(n = 10)              
+
+top10_il
+```
+
+Luego, calcula la media de la popularidad de búsqueda para ambas palabras clave en ciudades con ingreso medio por hogar superior al promedio y en aquellas con ingreso inferior al promedio. Al construir el pipe, comienza creando la variable de agrupación y luego realiza las tareas restantes.
+
+```{r}
+resultados <- df_inter %>%
+  mutate(
+    grupo_ingreso = ifelse(hh_income > mean(hh_income, na.rm = TRUE),
+                           "Superior", "Inferior")
+  ) %>%
+  group_by(grupo_ingreso, keyword) %>%
+  summarise(media_hits = mean(hits, na.rm = TRUE), .groups = "drop")
+
+```
+
+¿Existe una relación entre el ingreso medio por hogar y la popularidad de búsqueda de `loans`? Haz un diagrama de dispersión con `qplot()`.
+
+```{r}
+
+df_inter %>%
+  filter(keyword == "loans") %>%
+  qplot(x = hh_income,
+        y = hits,
+        data = .,
+        geom = "point",
+        xlab = "Ingreso medio por hogar",
+        ylab = "Popularidad de búsqueda (loans)",
+        main = "Relación entre ingreso y búsquedas de 'loans'")
+
+```
+No hay una relación clara.
